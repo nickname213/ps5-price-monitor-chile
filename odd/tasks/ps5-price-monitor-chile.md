@@ -156,8 +156,8 @@ Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
 | T3 | `pytest -o addopts="" -q` | 122 passed in 1.11s | `bf0f324` |
 | T4 | `pytest -o addopts="" -q` | 166 passed in 1.46s | `d7e8225` |
 | T5 | `pytest -o addopts="" -q` | 207 passed in 4.17s | `6deabc0` |
-| T6 | `pytest -o addopts="" -q` | 207 passed in 4.17s | pending |
-| Live | `run --dry-run` + `run` (x2) | 3 offers persisted, 0 on 2nd run (dedup verified), 0 alerts (all above target) | pending |
+| T6 | `pytest -o addopts="" -q` | 207 passed in 4.17s | `51f27b8` |
+| Live | `run --dry-run` + `run` (x2) | 3 offers persisted, 0 on 2nd run (dedup verified), 0 alerts (all above target) | `51f27b8` |
 
 ## Next Step
 
