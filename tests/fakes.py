@@ -49,6 +49,7 @@ class InMemoryPriceStore:
         self.stats: dict[str, PriceStats] = {}
         self.runs: dict[str, dict[str, Any]] = {}
         self.alerts: list[dict[str, Any]] = []
+        self.source_status: dict[str, dict[str, Any]] = {}
         self._history_by_key: dict[str, list[Offer]] = {}
 
     def list_products(self) -> list[Product]:
@@ -90,6 +91,37 @@ class InMemoryPriceStore:
 
     def save_stats(self, stats: PriceStats) -> None:
         self.stats[stats_key(stats.product_id, stats.store_id)] = replace(stats)
+
+    def update_source_status(
+        self,
+        source_id: str,
+        *,
+        ok: bool,
+        at: datetime,
+        error: str | None = None,
+        price_clp: int | None = None,
+    ) -> None:
+        """Record the latest fetch outcome, mirroring the Firestore merge semantics."""
+        status = self.source_status.setdefault(
+            source_id,
+            {
+                "last_run_at": None,
+                "last_success_at": None,
+                "last_error": None,
+                "consecutive_failures": 0,
+                "last_price_clp": None,
+            },
+        )
+        status["last_run_at"] = at
+        if ok:
+            status["last_success_at"] = at
+            status["last_error"] = None
+            status["consecutive_failures"] = 0
+        else:
+            status["last_error"] = error
+            status["consecutive_failures"] += 1
+        if price_clp is not None:
+            status["last_price_clp"] = price_clp
 
     def start_run(self, run_id: str, started_at: datetime) -> None:
         self.runs[run_id] = {
