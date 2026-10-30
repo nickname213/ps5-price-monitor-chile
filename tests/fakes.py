@@ -153,6 +153,8 @@ class InMemoryPriceStore:
             "alerts_sent": summary.alerts_sent,
             "alerts_failed": summary.alerts_failed,
             "errors": list(summary.errors),
+            "alerts_detected": summary.alerts_detected,
+            "dry_run": summary.dry_run,
         }
 
     def record_alert(
