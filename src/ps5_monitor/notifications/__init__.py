@@ -24,6 +24,7 @@ __all__ = [
     "NullNotifier",
     "TelegramNotifier",
     "TwilioSmsNotifier",
+    "build_email_notifier",
     "build_notifier",
 ]
 
@@ -91,6 +92,20 @@ def _setting_text(settings: Settings, name: str) -> str | None:
     return None
 
 
+def build_email_notifier(settings: Settings) -> EmailNotifier | None:
+    """Return an email notifier when SMTP is configured, else None."""
+    smtp_host = _setting_text(settings, "smtp_host")
+    email_to = _setting_text(settings, "email_to")
+    if not (smtp_host and email_to):
+        return None
+    return EmailNotifier(
+        smtp_host=smtp_host,
+        email_to=email_to,
+        smtp_port=getattr(settings, "smtp_port", 587) or 587,
+        smtp_user=_setting_text(settings, "smtp_user"),
+        smtp_password=_setting_text(settings, "smtp_password"),
+        email_from=_setting_text(settings, "email_from"),
+    )
 def build_notifier(settings: Settings) -> Notifier:
     """Return the notifier matching ``settings``.
 

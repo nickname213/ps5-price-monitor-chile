@@ -24,16 +24,23 @@ from typing import Any
 import httpx
 
 from ps5_monitor.alert_service import (
+    AlertDecision,
     AlertPolicy,
     apply_offer,
     format_alert_message,
+    format_daily_summary,
     register_alert,
 )
 from ps5_monitor.catalog import Catalog, CatalogError, load_catalog
 from ps5_monitor.config import ConfigError, Settings
 from ps5_monitor.firebase_service import FirestorePriceStore, PriceStore
-from ps5_monitor.models import AlertStatus, Product, RunSummary, Source, utcnow
-from ps5_monitor.notifications import Notifier, TelegramNotifier, build_notifier
+from ps5_monitor.models import AlertStatus, Offer, Product, RunSummary, Source, utcnow
+from ps5_monitor.notifications import (
+    Notifier,
+    TelegramNotifier,
+    build_email_notifier,
+    build_notifier,
+)
 from ps5_monitor.price_sources import PriceSourceAdapter, build_adapter, fetch_all
 
 LOGGER = logging.getLogger("ps5_monitor")
@@ -108,6 +115,7 @@ def run_monitor(
     product_ids: Sequence[str] | None = None,
     source_ids: Sequence[str] | None = None,
     dry_run: bool = False,
+    send_daily_summary: bool = False,
 ) -> RunSummary:
     """Run one monitoring pass and return its aggregated summary.
 
@@ -141,6 +149,7 @@ def run_monitor(
     alerts_sent = 0
     alerts_failed = 0
     sources_ok = 0
+    seen_entries: list[tuple[Product, Offer, AlertDecision]] = []
 
     for result in results:
         if not dry_run:
@@ -171,6 +180,8 @@ def run_monitor(
 
         stats = store.get_stats(product.id, offer.store_id)
         decision = policy.evaluate(product, offer, stats, now=started_at)
+
+        seen_entries.append((product, offer, decision))
 
         if not dry_run and store.record_offer(offer):
             offers_persisted += 1
@@ -229,6 +240,26 @@ def run_monitor(
         )
 
     sources_total = len(sources)
+    if send_daily_summary:
+        digest_notifier = build_email_notifier(settings)
+        if digest_notifier is None:
+            digest_notifier = notifier
+        digest_text = format_daily_summary(
+            seen_entries,
+            started_at=started_at,
+            errors=errors,
+            alerts_sent=alerts_sent,
+        )
+        if dry_run:
+            LOGGER.info("dry-run: would send daily summary (%d entries)", len(seen_entries))
+        else:
+            delivery = digest_notifier.send(digest_text)
+            if not delivery.ok:
+                errors.append(f"daily summary: {delivery.detail}")
+                LOGGER.warning("daily summary delivery failed: %s", delivery.detail)
+            else:
+                LOGGER.info("daily summary sent via %s", delivery.channel)
+
     if not errors:
         status = "ok"
     elif sources_ok > 0:
@@ -330,6 +361,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="ISO8601",
         help="Override the run timestamp. Naive values are assumed to be UTC.",
+    )
+    run_parser.add_argument(
+        "--daily-summary",
+        action="store_true",
+        help="Send a daily digest email (or via the configured notifier) after the run.",
     )
 
     seed_parser = subparsers.add_parser(
@@ -441,6 +477,7 @@ def _handle_run(
             product_ids=args.product,
             source_ids=args.source,
             dry_run=dry_run,
+            send_daily_summary=bool(args.daily_summary),
         )
         _print_summary(summary)
         return _EXIT_CODES.get(summary.status, 2)

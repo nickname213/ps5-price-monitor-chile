@@ -254,3 +254,68 @@ def format_alert_message(
     lines.append(url)
     lines.append(_format_timestamp(decision.offer.observed_at, timezone))
     return "\n".join(lines)
+
+
+
+from datetime import datetime
+
+
+def format_daily_summary(
+    entries,
+    *,
+    started_at,
+    timezone="America/Santiago",
+    errors=(),
+    alerts_sent=0,
+):
+    try:
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(timezone)
+    except Exception:  # noqa: BLE001
+        tz = started_at.tzinfo or __import__("datetime").timezone.utc
+    local = started_at.astimezone(tz) if started_at.tzinfo else started_at
+    date_str = local.strftime("%Y-%m-%d")
+    time_str = local.strftime("%H:%M")
+
+    from html import escape
+
+    lines = [
+        "<h2>Resumen diario - PS5 Price Monitor Chile</h2>",
+        "<p>Consulta del %s a las %s (%s).</p>" % (date_str, time_str, timezone),
+    ]
+
+    if entries:
+        lines.append("<table border='1' cellpadding='4' cellspacing='0'>")
+        lines.append(
+            "<tr><th>Producto</th><th>Tienda</th><th>Precio</th>"
+            "<th>Objetivo</th><th>Estado</th></tr>"
+        )
+        for product, offer, decision in entries:
+            status = "OFERTA" if decision.should_notify else "sin oferta"
+            lines.append(
+                "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
+                % (
+                    escape(product.name, quote=False),
+                    escape(offer.store_name, quote=False),
+                    format_clp(offer.price_clp),
+                    format_clp(product.target_price_clp),
+                    status,
+                )
+            )
+        lines.append("</table>")
+    else:
+        lines.append("<p>No se obtuvieron ofertas en esta consulta.</p>")
+
+    detected = sum(1 for _, _, d in entries if d.should_notify)
+    lines.append(
+        "<p>Ofertas detectadas: %d &middot; Alertas enviadas: %d</p>"
+        % (detected, alerts_sent)
+    )
+    if errors:
+        lines.append("<p>Fuentes con error:</p><ul>")
+        for error in errors:
+            lines.append("<li>%s</li>" % escape(str(error), quote=False))
+        lines.append("</ul>")
+    lines.append("<p>Proxima consulta manana a las 08:00 (hora de Chile).</p>")
+    return "\n".join(lines)
