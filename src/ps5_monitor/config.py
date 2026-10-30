@@ -86,6 +86,18 @@ class Settings:
     firebase_project_id: str | None = None
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
+    # Email (SMTP) notifications
+    email_to: str | None = None
+    email_from: str | None = None
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    # SMS (Twilio) notifications
+    sms_to: str | None = None
+    twilio_account_sid: str | None = None
+    twilio_auth_token: str | None = None
+    twilio_from_number: str | None = None
     sources_config_path: str = "config/sources.yaml"
     alert_cooldown_hours: int = 24
     drop_alert_pct: float = 0.0
@@ -106,6 +118,16 @@ class Settings:
             firebase_project_id=_read_optional_str(source, "FIREBASE_PROJECT_ID"),
             telegram_bot_token=_read_optional_str(source, "TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=_read_optional_str(source, "TELEGRAM_CHAT_ID"),
+            email_to=_read_optional_str(source, "EMAIL_TO"),
+            email_from=_read_optional_str(source, "EMAIL_FROM"),
+            smtp_host=_read_optional_str(source, "SMTP_HOST"),
+            smtp_port=_read_int(source, "SMTP_PORT", 587),
+            smtp_user=_read_optional_str(source, "SMTP_USER"),
+            smtp_password=_read_optional_str(source, "SMTP_PASSWORD"),
+            sms_to=_read_optional_str(source, "SMS_TO"),
+            twilio_account_sid=_read_optional_str(source, "TWILIO_ACCOUNT_SID"),
+            twilio_auth_token=_read_optional_str(source, "TWILIO_AUTH_TOKEN"),
+            twilio_from_number=_read_optional_str(source, "TWILIO_FROM_NUMBER"),
             sources_config_path=_read_str(source, "SOURCES_CONFIG_PATH", "config/sources.yaml"),
             alert_cooldown_hours=_read_int(source, "ALERT_COOLDOWN_HOURS", 24),
             drop_alert_pct=_read_float(source, "DROP_ALERT_PCT", 0.0),
@@ -170,3 +192,5 @@ class Settings:
             raise ConfigError("HTTP_TIMEOUT_SECONDS must be > 0")
         if self.request_delay_seconds < 0:
             raise ConfigError("REQUEST_DELAY_SECONDS must be >= 0")
+        if self.smtp_port <= 0:
+            raise ConfigError("SMTP_PORT must be > 0")

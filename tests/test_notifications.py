@@ -18,6 +18,7 @@ import pytest
 from fakes import FailingNotifier, RecordingNotifier
 from ps5_monitor.config import Settings
 from ps5_monitor.notifications import (
+    EmailNotifier,
     MultiNotifier,
     NullNotifier,
     TelegramNotifier,
@@ -311,6 +312,7 @@ def test_build_notifier_builds_sms_when_only_twilio_is_configured() -> None:
     assert notifier.channel == "sms"
 
 
+
 def test_build_notifier_combines_telegram_and_sms() -> None:
     settings = SimpleNamespace(
         dry_run=False,
@@ -326,3 +328,20 @@ def test_build_notifier_combines_telegram_and_sms() -> None:
 
     assert isinstance(notifier, MultiNotifier)
     assert notifier.channel == "telegram+sms"
+
+def test_build_notifier_builds_email_when_smtp_and_recipient_are_configured() -> None:
+    settings = Settings(
+        smtp_host="smtp.example.com",
+        email_to="to@example.com",
+        smtp_port=587,
+        smtp_user="user@example.com",
+        smtp_password="secret",
+        email_from="from@example.com",
+    )
+
+    notifier = build_notifier(settings)
+
+    assert isinstance(notifier, EmailNotifier)
+    assert notifier.channel == "email"
+    assert notifier.email_to == "to@example.com"
+    assert notifier.smtp_host == "smtp.example.com"

@@ -13,10 +13,12 @@ from typing import Protocol, runtime_checkable
 
 from ps5_monitor.config import Settings
 from ps5_monitor.models import NotificationResult
+from ps5_monitor.notifications.email import EmailNotifier
 from ps5_monitor.notifications.sms import TwilioSmsNotifier
 from ps5_monitor.notifications.telegram import TelegramNotifier
 
 __all__ = [
+    "EmailNotifier",
     "MultiNotifier",
     "Notifier",
     "NullNotifier",
@@ -106,10 +108,24 @@ def build_notifier(settings: Settings) -> Notifier:
     if token and chat_id:
         notifiers.append(TelegramNotifier(token, chat_id))
 
+    smtp_host = _setting_text(settings, "smtp_host")
+    email_to = _setting_text(settings, "email_to")
+    if smtp_host and email_to:
+        notifiers.append(
+            EmailNotifier(
+                smtp_host=smtp_host,
+                email_to=email_to,
+                smtp_port=getattr(settings, "smtp_port", 587) or 587,
+                smtp_user=_setting_text(settings, "smtp_user"),
+                smtp_password=_setting_text(settings, "smtp_password"),
+                email_from=_setting_text(settings, "email_from"),
+            )
+        )
+
     account_sid = _setting_text(settings, "twilio_account_sid")
     auth_token = _setting_text(settings, "twilio_auth_token")
     from_number = _setting_text(settings, "twilio_from_number")
-    to_number = _setting_text(settings, "twilio_to_number")
+    to_number = _setting_text(settings, "sms_to") or _setting_text(settings, "twilio_to_number")
     if account_sid and auth_token and from_number and to_number:
         notifiers.append(
             TwilioSmsNotifier(account_sid, auth_token, from_number, to_number)
