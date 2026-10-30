@@ -22,7 +22,8 @@ free quota + Telegram Bot API) with no computer left on at home.
   delta so you do not get spammed.
 - Sends a Spanish HTML message to Telegram with store, model, price, savings and a
   direct link.
-- Leaves SMS (Twilio) as an optional second channel behind the same interface.
+- Leaves SMS (Twilio) and email (SMTP) as optional additional channels behind the
+  same interface.
 - Records a run summary per execution, including which sources failed and why.
 
 ## Architecture
@@ -73,6 +74,16 @@ All configuration comes from environment variables (see `.env.example`) and from
 | `FIREBASE_PROJECT_ID` | Firebase project id (also read from the JSON) |
 | `TELEGRAM_BOT_TOKEN` | Telegram bot token from @BotFather |
 | `TELEGRAM_CHAT_ID` | Chat or group id that receives the alerts |
+| `EMAIL_TO` | Recipient address for email alerts (optional) |
+| `EMAIL_FROM` | Sender address (defaults to `SMTP_USER`) |
+| `SMTP_HOST` | SMTP server (e.g. `smtp.gmail.com`) |
+| `SMTP_PORT` | SMTP port (default `587`) |
+| `SMTP_USER` | SMTP login (Gmail: your address) |
+| `SMTP_PASSWORD` | SMTP password or Gmail app password |
+| `SMS_TO` | Recipient phone in E.164 (e.g. `+56975644617`) |
+| `TWILIO_ACCOUNT_SID` | Twilio account SID (optional) |
+| `TWILIO_AUTH_TOKEN` | Twilio auth token (optional) |
+| `TWILIO_FROM_NUMBER` | Twilio sender number (optional) |
 | `SOURCES_CONFIG_PATH` | Path to the YAML catalog (default `config/sources.yaml`) |
 | `ALERT_COOLDOWN_HOURS` | Hours between repeated alerts for the same product/store |
 | `DROP_ALERT_PCT` | Minimum drop percentage to alert even above target (0 disables it) |
@@ -167,6 +178,9 @@ stands in for Firestore, so the tests run in CI without credentials.
 - **No alerts arrive.** Check `check-config`, confirm `TELEGRAM_BOT_TOKEN` and
   `TELEGRAM_CHAT_ID`, run with `--test-telegram`, and verify the target prices in
   `config/sources.yaml` (all three are above the current market price by default).
+- **Gmail rejects the SMTP login.** Create an app password at
+  `myaccount.google.com/apppasswords` (requires 2-Step Verification) and put it in
+  `SMTP_PASSWORD`. Regular account passwords do not work over SMTP anymore.
 - **Firestore writes fail.** Confirm the service account JSON path and that the
   project id matches. The free tier allows 50 000 reads/day and 20 000 writes/day,
   which is far above what a daily run produces.
