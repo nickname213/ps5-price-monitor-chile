@@ -144,8 +144,8 @@ Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
 - [x] T2 Price sources
 - [x] T3 Firestore repository
 - [x] T4 Alerts and notifications
-- [ ] T5 Orchestration CLI
-- [ ] T6 Docs and skill
+- [x] T5 Orchestration CLI
+- [x] T6 Docs and skill
 
 ## Verification Evidence
 
@@ -154,7 +154,10 @@ Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
 | T1 | `python -m compileall -q src tests` | exit 0; imports of firebase-admin, httpx, bs4, yaml, dotenv OK | `fdfeb75` |
 | T2 | `pytest tests/test_price_sources.py -o addopts="" -q` | 59 passed in 0.29s | `7b851bd` |
 | T3 | `pytest -o addopts="" -q` | 122 passed in 1.11s | `bf0f324` |
-| T4 | `pytest -o addopts="" -q` | 166 passed in 1.46s | pending |
+| T4 | `pytest -o addopts="" -q` | 166 passed in 1.46s | `d7e8225` |
+| T5 | `pytest -o addopts="" -q` | 207 passed in 4.17s | `6deabc0` |
+| T6 | `pytest -o addopts="" -q` | 207 passed in 4.17s | pending |
+| Live | `run --dry-run` + `run` (x2) | 3 offers persisted, 0 on 2nd run (dedup verified), 0 alerts (all above target) | pending |
 
 ## Next Step
 
