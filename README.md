@@ -113,6 +113,12 @@ python -m ps5_monitor.main run --dry-run
 python -m ps5_monitor.main run --product ps5-pro --source falabella-ps5-pro
 ```
 
+For a daily digest email (even when there is no offer), add `--daily-summary`:
+
+```bash
+python -m ps5_monitor.main run --daily-summary
+```
+
 Validate the setup:
 
 ```bash
@@ -131,10 +137,13 @@ Exit codes: `0` ok, `1` partial failure, `2` failed / usage error, `3` config er
 4. Create a **Scheduled Task** (free tier allows daily execution) that runs:
 
    ```bash
-   /home/<user>/.virtualenvs/ps5/bin/python -m ps5_monitor.main run
+   /home/<user>/.virtualenvs/ps5/bin/python -m ps5_monitor.main run --daily-summary
    ```
 
-   with the working directory set to the project root.
+   with the working directory set to the project root and the schedule set to
+   **daily at 08:00 (Chile time)**. The `--daily-summary` flag sends a daily
+   digest email even when no offer is detected; immediate alert emails are still
+   sent whenever a real offer appears.
 5. Create a Telegram bot with @BotFather, send it a message once, and obtain your
    `chat_id` (for example with `https://api.telegram.org/bot<TOKEN>/getUpdates`).
 6. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in the task environment.
