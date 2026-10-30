@@ -289,18 +289,21 @@ def format_daily_summary(
         lines.append("<table border='1' cellpadding='4' cellspacing='0'>")
         lines.append(
             "<tr><th>Producto</th><th>Tienda</th><th>Precio</th>"
-            "<th>Objetivo</th><th>Estado</th></tr>"
+            "<th>Objetivo</th><th>Estado</th><th>Comprar</th></tr>"
         )
         for product, offer, decision in entries:
             status = "OFERTA" if decision.should_notify else "sin oferta"
+            safe_url = escape(offer.url, quote=True)
             lines.append(
-                "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
+                "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+                "<td><a href=\"%s\">Link</a></td></tr>"
                 % (
                     escape(product.name, quote=False),
                     escape(offer.store_name, quote=False),
                     format_clp(offer.price_clp),
                     format_clp(product.target_price_clp),
                     status,
+                    safe_url,
                 )
             )
         lines.append("</table>")
