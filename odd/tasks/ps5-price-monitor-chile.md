@@ -140,8 +140,8 @@ Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
 
 ## Progress
 
-- [ ] T1 Scaffold
-- [ ] T2 Price sources
+- [x] T1 Scaffold — commit `fdfeb75`
+- [x] T2 Price sources
 - [ ] T3 Firestore repository
 - [ ] T4 Alerts and notifications
 - [ ] T5 Orchestration CLI
@@ -151,7 +151,8 @@ Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
 
 | Task | Command | Result | Commit |
 | --- | --- | --- | --- |
-| — | — | — | — |
+| T1 | `python -m compileall -q src tests` | exit 0; imports of firebase-admin, httpx, bs4, yaml, dotenv OK | `fdfeb75` |
+| T2 | `pytest tests/test_price_sources.py -o addopts="" -q` | 59 passed in 0.29s | pending |
 
 ## Next Step
 
