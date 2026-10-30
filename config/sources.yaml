@@ -1,0 +1,194 @@
+# Seed catalog for the PS5 price monitor.
+# Prices are integer CLP. Editions are tracked independently and never compared.
+# This file is loaded by the `seed` command; edit it instead of writing code per store.
+
+products:
+  - id: ps5-slim-standard
+    name: "PlayStation 5 Slim (con lector de discos)"
+    edition: standard
+    target_price_clp: 549990
+    active: true
+
+  - id: ps5-slim-digital
+    name: "PlayStation 5 Slim Digital"
+    edition: digital
+    target_price_clp: 449990
+    active: true
+
+  - id: ps5-pro
+    name: "PlayStation 5 Pro"
+    edition: pro
+    target_price_clp: 749990
+    active: true
+
+stores:
+  - id: mercadolibre
+    name: "Mercado Libre Chile"
+    base_url: "https://www.mercadolibre.cl"
+    enabled: true
+
+  - id: falabella
+    name: "Falabella"
+    base_url: "https://www.falabella.com"
+    enabled: true
+
+  - id: paris
+    name: "París"
+    base_url: "https://www.paris.cl"
+    enabled: true
+
+  - id: pcfactory
+    name: "PC Factory"
+    base_url: "https://www.pcfactory.cl"
+    enabled: true
+
+  - id: ripley
+    name: "Ripley"
+    base_url: "https://www.ripley.cl"
+    enabled: true
+
+  - id: lider
+    name: "Lider"
+    base_url: "https://www.lider.cl"
+    enabled: true
+
+sources:
+  # --- Mercado Libre Chile (public search API) -------------------------------
+  - id: mercadolibre-ps5-slim-standard
+    store_id: mercadolibre
+    product_id: ps5-slim-standard
+    adapter: mercadolibre
+    url: "https://api.mercadolibre.com/sites/MLC/search"
+    enabled: true
+    options:
+      query: "playstation 5 slim"
+      required_title_terms: ["playstation 5"]
+      exclude_title_terms:
+        [
+          "carcasa",
+          "funda",
+          "skin",
+          "control",
+          "mando",
+          "juego",
+          "audifonos",
+          "audífonos",
+          "soporte",
+          "cable",
+          "base",
+          "ventilador",
+        ]
+      limit: 50
+
+  - id: mercadolibre-ps5-slim-digital
+    store_id: mercadolibre
+    product_id: ps5-slim-digital
+    adapter: mercadolibre
+    url: "https://api.mercadolibre.com/sites/MLC/search"
+    enabled: true
+    options:
+      query: "playstation 5 digital"
+      required_title_terms: ["playstation 5", "digital"]
+      exclude_title_terms:
+        [
+          "carcasa",
+          "funda",
+          "skin",
+          "control",
+          "mando",
+          "juego",
+          "audifonos",
+          "audífonos",
+          "soporte",
+          "cable",
+          "base",
+          "ventilador",
+        ]
+      limit: 50
+
+  - id: mercadolibre-ps5-pro
+    store_id: mercadolibre
+    product_id: ps5-pro
+    adapter: mercadolibre
+    url: "https://api.mercadolibre.com/sites/MLC/search"
+    enabled: true
+    options:
+      query: "playstation 5 pro"
+      required_title_terms: ["playstation 5 pro"]
+      exclude_title_terms:
+        [
+          "carcasa",
+          "funda",
+          "skin",
+          "control",
+          "mando",
+          "juego",
+          "audifonos",
+          "audífonos",
+          "soporte",
+          "cable",
+          "base",
+          "ventilador",
+        ]
+      limit: 50
+
+  # --- HTML product templates (disabled) -------------------------------------
+  # TEMPLATE ONLY: these sources ship disabled because the CSS selectors must be
+  # verified manually against the live page before enabling them. The adapter also
+  # tries schema.org JSON-LD and Open Graph metadata first, so selectors are a
+  # fallback rather than the primary strategy.
+
+  - id: falabella-ps5-slim-standard
+    store_id: falabella
+    product_id: ps5-slim-standard
+    adapter: html_product
+    url: "https://www.falabella.com/falabella-cl/search?Ntt=playstation+5+slim"
+    enabled: false
+    options:
+      price_selector: null
+      availability_selector: null
+      notes: "Template only: verify the price and availability selectors manually before enabling."
+
+  - id: paris-ps5-slim-standard
+    store_id: paris
+    product_id: ps5-slim-standard
+    adapter: html_product
+    url: "https://www.paris.cl/search?q=playstation%205%20slim"
+    enabled: false
+    options:
+      price_selector: null
+      availability_selector: null
+      notes: "Template only: verify the price and availability selectors manually before enabling."
+
+  - id: pcfactory-ps5-slim-standard
+    store_id: pcfactory
+    product_id: ps5-slim-standard
+    adapter: html_product
+    url: "https://www.pcfactory.cl/search?q=playstation%205%20slim"
+    enabled: false
+    options:
+      price_selector: null
+      availability_selector: null
+      notes: "Template only: verify the price and availability selectors manually before enabling."
+
+  - id: ripley-ps5-slim-standard
+    store_id: ripley
+    product_id: ps5-slim-standard
+    adapter: html_product
+    url: "https://simple.ripley.cl/search/playstation%205%20slim"
+    enabled: false
+    options:
+      price_selector: null
+      availability_selector: null
+      notes: "Template only: verify the price and availability selectors manually before enabling."
+
+  - id: lider-ps5-slim-standard
+    store_id: lider
+    product_id: ps5-slim-standard
+    adapter: html_product
+    url: "https://www.lider.cl/search/?q=playstation%205%20slim"
+    enabled: false
+    options:
+      price_selector: null
+      availability_selector: null
+      notes: "Template only: verify the price and availability selectors manually before enabling."

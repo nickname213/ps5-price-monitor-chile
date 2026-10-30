@@ -1,0 +1,158 @@
+# ODD Feature: ps5-price-monitor-chile
+
+## Objective
+
+Build a Python service that monitors PlayStation 5 prices in Chilean stores, persists
+the price history in Firebase Cloud Firestore, and notifies the user through Telegram
+when a configured target price is reached or a meaningful drop happens. Everything must
+run on free-tier infrastructure (PythonAnywhere scheduled task), with no always-on
+machine at home.
+
+## Problem
+
+PS5 prices in Chile move constantly across retailers and across three different models
+(Slim with disc drive, Slim Digital, Pro). Comparing them manually is slow and the good
+discounts disappear in hours. A cron-driven monitor removes the manual checking, keeps a
+comparable per-model/per-store history, and reports only real opportunities instead of
+spamming every price tick.
+
+## Why
+
+- Prices are only comparable per model, so the monitor must never mix editions.
+- Free hosting means the job must be resilient: one failing store cannot break the run.
+- Alert fatigue is the main failure mode of price monitors, so deduplication and a
+  cooldown are first-class behavior, not an afterthought.
+
+## Scope
+
+In scope:
+
+- Python package `src/ps5_monitor` with config, models, source adapters, Firestore
+  repository, alert policy, notifiers, and a CLI entrypoint.
+- Two source adapters: MercadoLibre Chile public search API (real, no auth by default)
+  and a generic HTML product adapter that reads schema.org JSON-LD, then Open Graph /
+  product meta tags, then optional CSS selectors.
+- Firestore schema, security-relevant config, composite index definitions, and a seed
+  command that loads products/sources from a versioned YAML file.
+- Telegram notifier plus an optional Twilio SMS notifier behind the same interface.
+- Pytest suite that runs offline (no Firestore, no network) using fakes.
+- README with setup, deployment, and troubleshooting.
+- Project skill at `.opencode/skills/ps5-price-monitor/SKILL.md`.
+
+Out of scope:
+
+- Buying automation, captcha solving, or scraping pages that forbid it.
+- A web UI or dashboard.
+- Paid notification providers (SMS stays optional/pluggable).
+
+## Constraints
+
+- Python 3.11+ (local runtime is 3.14).
+- Free tier only: PythonAnywhere scheduled task, Firestore free quota, Telegram Bot API.
+- Firebase service account JSON must never be committed (`credential-json/` is ignored).
+- All network I/O goes through `httpx` so tests can inject `httpx.MockTransport`.
+- Price values are stored as integer CLP, never float.
+- Selectors for real stores are configuration, not code: a store change must be a YAML
+  edit, not a code change.
+
+## Design Decisions
+
+| Decision | Choice | Rationale |
+| --- | --- | --- |
+| Architecture | Monitor orchestration separated from sources, storage, alerts, notifications | Allows swapping scheduler, adding stores, or changing the notifier without touching the rest |
+| Price model | Single integer `price_clp` plus the raw string | Avoids float rounding and keeps traceability |
+| Source adapters | Protocol + registry (`mercadolibre`, `html_product`) | New store = new adapter or new YAML entry |
+| HTML extraction order | JSON-LD -> meta tags -> CSS selector | Durability: JSON-LD is a published standard, CSS classes change every redesign |
+| Storage interface | `PriceStore` protocol with `FirestorePriceStore` and an in-memory fake for tests | Unit tests stay offline and fast |
+| History dedup | Persist only on price change, availability change, or heartbeat interval | Satisfies "avoid unnecessary duplicate records" without losing the time series |
+| Alert dedup | Per (product, store) state: `last_alert_at`, `last_alert_price_clp`, plus cooldown and minimum delta | Prevents repeated alerts for the same price |
+| Alert reasons | `target_reached`, `price_drop`, `back_in_stock` | Matches the offer-detection requirements |
+| Failure isolation | Each source fetch is wrapped; failures recorded in `runs` and `source_status` | A broken store must not stop the other stores |
+| Notifier | `Notifier` protocol, `MultiNotifier`, `NullNotifier` for dry runs | Telegram now, SMS later, no coupling |
+| Idempotent runs | `run_id` derived from UTC timestamp; every write tagged with it | Makes a re-run auditable |
+| Scheduler | PythonAnywhere scheduled task calling `python -m ps5_monitor.main run` | Free, no home machine required |
+
+## Firestore Schema
+
+```
+products/{product_id}
+  name, edition ("standard" | "digital" | "pro"), target_price_clp, active,
+  created_at, updated_at
+
+stores/{store_id}
+  name, base_url, enabled
+
+sources/{source_id}
+  store_id, product_id, adapter, url, enabled, options (map)
+
+price_history/{entry_id}
+  product_id, store_id, source_id, price_clp, raw_price, currency,
+  availability, url, title, observed_at, run_id
+
+price_stats/{product_id}__{store_id}
+  last_price_clp, previous_price_clp, last_availability, last_observed_at,
+  lowest_price_clp, lowest_price_at, last_alert_at, last_alert_price_clp
+
+alerts/{alert_id}
+  product_id, store_id, reason, price_clp, target_price_clp, savings_clp,
+  savings_pct, is_new_low, channel, status, error, url, created_at
+
+runs/{run_id}
+  started_at, finished_at, status, products, sources_total, sources_ok,
+  sources_failed, offers_persisted, alerts_sent, alerts_failed, errors
+
+source_status/{source_id}
+  last_run_at, last_success_at, last_error, consecutive_failures, last_price_clp
+```
+
+Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
+`alerts(product_id ASC, created_at DESC)`.
+
+## Tasks
+
+| ID | Task | Route | Trigger evidence | Checks |
+| --- | --- | --- | --- | --- |
+| T1 | Scaffold project: package layout, `config.py`, `models.py`, CLI-free foundation, `.env.example`, `.gitignore`, `requirements.txt`, `config/sources.yaml`, `firestore.indexes.json` | delegated | Writer trigger: 2+ non-trivial files | `python -m compileall src` |
+| T2 | Implement `price_sources.py`: CLP parsing, availability parsing, `mercadolibre` adapter, `html_product` adapter, adapter registry, parallel-safe `fetch_all`; tests with fixtures and `httpx.MockTransport` | delegated | Writer trigger: 2+ non-trivial files | `pytest tests/test_price_sources.py` |
+| T3 | Implement `firebase_service.py`: `PriceStore` protocol, `FirestorePriceStore`, history dedup rule, stats persistence, run and alert records, source status | delegated | Writer trigger: 2+ non-trivial files | `pytest tests/test_firebase_service.py` |
+| T4 | Implement `alert_service.py` + `notifications/telegram.py` + `notifications/sms.py`: alert policy, message formatting, notifier protocol, Telegram and Twilio senders; tests | delegated | Writer trigger: 2+ non-trivial files | `pytest tests/test_alert_service.py tests/test_notifications.py` |
+| T5 | Implement `main.py`: `run`, `seed`, `check-config` commands, orchestration, exit codes, dry run; end-to-end tests with fakes | delegated | Writer trigger: 2+ non-trivial files | `pytest tests/test_main.py` |
+| T6 | Docs: `README.md`, `.opencode/skills/ps5-price-monitor/SKILL.md`, refresh `.atl/skill-registry.md` | delegated | Writer trigger: 2+ non-trivial files | `pytest` full suite |
+
+## Delivery
+
+- Delivery strategy: `ask-on-risk` (default).
+- Chain strategy: pending user decision at delivery time (push/PR are user decisions).
+- Forecast at creation: ~1900 authored changed lines, above the ~400 review budget, so
+  the feature is sliced into six work units that can map to chained PRs later.
+- Work units are committed on `feature/ps5-price-monitor-chile` as they close.
+
+## Acceptance Criteria
+
+- `python -m ps5_monitor.main run --dry-run` executes offline-capable sources and reports
+  a run summary without writing to Firestore.
+- `parse_clp` handles `$529.990`, `529990`, `529,990`, `CLP 529.990`, and rejects junk.
+- A cheaper offer for the same product and store sends exactly one Telegram message, and
+  a repeated run inside the cooldown sends none.
+- One failing source is recorded as failed while the rest of the run completes.
+- History does not grow with duplicate identical observations inside the heartbeat window.
+- The full test suite passes with no network access and no Firebase credentials.
+
+## Progress
+
+- [ ] T1 Scaffold
+- [ ] T2 Price sources
+- [ ] T3 Firestore repository
+- [ ] T4 Alerts and notifications
+- [ ] T5 Orchestration CLI
+- [ ] T6 Docs and skill
+
+## Verification Evidence
+
+| Task | Command | Result | Commit |
+| --- | --- | --- | --- |
+| — | — | — | — |
+
+## Next Step
+
+T1 scaffold.

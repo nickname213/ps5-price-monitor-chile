@@ -1,0 +1,43 @@
+# Byte-compiled files and caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Environment files (keep the template)
+.env
+.env.*
+!.env.example
+
+# Firebase service account credentials
+credential-json/
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccountKey.json
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Local agent tooling state
+.atl/.skill-registry.cache.json
+
+# Logs and OS noise
+*.log
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
