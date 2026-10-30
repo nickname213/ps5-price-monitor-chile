@@ -16,6 +16,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from html import unescape as _html_unescape
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
@@ -250,10 +251,58 @@ def _candidate_seller_id(candidate: Mapping[str, Any]) -> str | None:
     return str(direct).strip() or None
 
 
-def _title_matches(title: str, required: Sequence[str], excluded: Sequence[str]) -> bool:
+def _title_matches(
+    title: str,
+    required: Sequence[str],
+    required_any: Sequence[str],
+    excluded: Sequence[str],
+) -> bool:
+    """Return True when ``title`` satisfies every configured term rule.
+
+    ``title`` and the terms are already normalized, so matching is accent and case
+    insensitive. An empty ``required_any`` sequence imposes no constraint.
+    """
     if any(term not in title for term in required):
         return False
+    if required_any and not any(term in title for term in required_any):
+        return False
     return not any(term in title for term in excluded)
+
+
+@dataclass(frozen=True, slots=True)
+class _ListingFilters:
+    """Title and price filters shared by every listing adapter."""
+
+    required_title_terms: tuple[str, ...]
+    required_any_terms: tuple[str, ...]
+    exclude_title_terms: tuple[str, ...]
+    min_price_clp: int | None
+    max_price_clp: int | None
+
+    @classmethod
+    def from_options(cls, options: Mapping[str, Any]) -> _ListingFilters:
+        return cls(
+            required_title_terms=_option_terms(options, "required_title_terms"),
+            required_any_terms=_option_terms(options, "required_any_terms"),
+            exclude_title_terms=_option_terms(options, "exclude_title_terms"),
+            min_price_clp=parse_clp(options.get("min_price_clp")),
+            max_price_clp=parse_clp(options.get("max_price_clp")),
+        )
+
+    def matches(self, title: str, price_clp: int) -> bool:
+        """Return True when a normalized title and price pass every configured rule."""
+        if not _title_matches(
+            title,
+            self.required_title_terms,
+            self.required_any_terms,
+            self.exclude_title_terms,
+        ):
+            return False
+        if self.min_price_clp is not None and price_clp < self.min_price_clp:
+            return False
+        if self.max_price_clp is not None and price_clp > self.max_price_clp:
+            return False
+        return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,10 +310,7 @@ class _SearchFilters:
     """Local filters applied to Mercado Libre candidates before selecting a price."""
 
     condition: str
-    required_title_terms: tuple[str, ...]
-    exclude_title_terms: tuple[str, ...]
-    min_price_clp: int | None
-    max_price_clp: int | None
+    listing: _ListingFilters
     seller_id: str | None
     official_store_id: str | None
 
@@ -272,29 +318,20 @@ class _SearchFilters:
     def from_options(cls, options: Mapping[str, Any]) -> _SearchFilters:
         return cls(
             condition=normalize_text(_option_str(options, "condition") or "new"),
-            required_title_terms=_option_terms(options, "required_title_terms"),
-            exclude_title_terms=_option_terms(options, "exclude_title_terms"),
-            min_price_clp=parse_clp(options.get("min_price_clp")),
-            max_price_clp=parse_clp(options.get("max_price_clp")),
+            listing=_ListingFilters.from_options(options),
             seller_id=_option_identifier(options, "seller_id"),
             official_store_id=_option_identifier(options, "official_store_id"),
         )
 
     def matches(self, candidate: Mapping[str, Any], price_clp: int) -> bool:
         title = normalize_text(_as_text(candidate.get("title")) or "")
-        if not _title_matches(
-            title, self.required_title_terms, self.exclude_title_terms
-        ):
+        if not self.listing.matches(title, price_clp):
             return False
         # Missing condition data is treated as unknown instead of a mismatch.
         candidate_condition = _as_text(candidate.get("condition"))
         if candidate_condition is not None:
             if normalize_text(candidate_condition) != self.condition:
                 return False
-        if self.min_price_clp is not None and price_clp < self.min_price_clp:
-            return False
-        if self.max_price_clp is not None and price_clp > self.max_price_clp:
-            return False
         if self.seller_id is not None and _candidate_seller_id(candidate) != self.seller_id:
             return False
         if self.official_store_id is not None:
@@ -605,10 +642,167 @@ class HtmlProductAdapter:
         )
 
 
+# --- JSON-LD search listings -------------------------------------------------
+
+
+def _decode_jsonld_blocks(html_text: str) -> Iterator[Any]:
+    """Yield every parsed ``application/ld+json`` payload, skipping malformed blocks.
+
+    Some storefronts HTML-escape the JSON inside the script tag, so each block is
+    retried after entity unescaping before it is discarded.
+    """
+    soup = BeautifulSoup(html_text, "html.parser")
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw = script.string if script.string is not None else script.get_text()
+        if not raw or not raw.strip():
+            continue
+        for candidate in (raw, _html_unescape(raw)):
+            try:
+                yield json.loads(candidate)
+                break
+            except (json.JSONDecodeError, TypeError):
+                continue
+
+
+def _iter_listing_products(payload: Any) -> Iterator[Mapping[str, Any]]:
+    """Yield every schema.org ``Product`` reachable from one JSON-LD payload.
+
+    Handles a bare ``Product``, an ``ItemList`` of ``ListItem``/``Product`` entries, a
+    top-level list and a ``@graph`` array. Unknown shapes are ignored instead of raising.
+    """
+    if isinstance(payload, (list, tuple)):
+        for entry in payload:
+            yield from _iter_listing_products(entry)
+        return
+    if not isinstance(payload, Mapping):
+        return
+    if _is_product_node(payload):
+        yield payload
+    graph = payload.get("@graph")
+    if isinstance(graph, (list, tuple)):
+        for entry in graph:
+            yield from _iter_listing_products(entry)
+    elements = payload.get("itemListElement")
+    if isinstance(elements, (list, tuple)):
+        for entry in elements:
+            yield from _iter_listing_products(entry)
+    item = payload.get("item")
+    if isinstance(item, (list, tuple, Mapping)):
+        yield from _iter_listing_products(item)
+
+
+@dataclass(frozen=True, slots=True)
+class _ListingProduct:
+    """One product read from a JSON-LD listing before title/price filtering."""
+
+    name: str | None
+    url: str | None
+    price_clp: int
+    raw_price: str
+    currency: str
+    availability: Availability
+
+
+def _listing_product(node: Mapping[str, Any]) -> _ListingProduct | None:
+    """Collapse one ``Product`` node into its cheapest suitable offer, if any."""
+    parsed: list[tuple[int, str, str, Mapping[str, Any]]] = []
+    for offer in _as_offer_dicts(node.get("offers")):
+        price = parse_clp(offer.get("price"))
+        if price is None:
+            continue
+        raw_price = offer.get("price")
+        currency = (_as_text(offer.get("priceCurrency")) or "").upper()
+        parsed.append((price, str(raw_price), currency, offer))
+    if not parsed:
+        return None
+    clp_offers = [entry for entry in parsed if entry[2] in ("", "CLP")]
+    price, raw_price, currency, chosen = min(
+        clp_offers or parsed, key=lambda entry: entry[0]
+    )
+    return _ListingProduct(
+        name=_as_text(node.get("name")),
+        url=_as_text(node.get("url")) or _as_text(chosen.get("url")),
+        price_clp=price,
+        raw_price=raw_price,
+        currency=currency or "CLP",
+        availability=parse_availability(_as_text(chosen.get("availability"))),
+    )
+
+
+def _no_listing_candidates_error(
+    source: Source,
+    products: Sequence[_ListingProduct],
+    survivors: Sequence[_ListingProduct],
+) -> SourceError:
+    samples = "; ".join(
+        f"{product.name!r} at {product.price_clp}" for product in products[:3]
+    ) or "none"
+    return SourceError(
+        f"{source.store_name} listing {source.url} returned {len(products)} products, "
+        f"{len(survivors)} survived filtering; first products: {samples}"
+    )
+
+
+class JsonLdListingAdapter:
+    """Read a search listing from schema.org ``ItemList`` JSON-LD blocks.
+
+    Search pages publish this markup for search engines, so it survives visual
+    redesigns that break CSS selectors. Every ``Product`` reachable from the blocks is
+    filtered with the same title/price rules as Mercado Libre, and the cheapest survivor
+    wins.
+    """
+
+    name = "jsonld_listing"
+
+    def fetch(self, source: Source, client: httpx.Client) -> Offer:
+        response = client.get(source.url)
+        if not 200 <= response.status_code < 300:
+            preview = response.text[:_MAX_BODY_PREVIEW]
+            raise SourceError(
+                f"{source.store_name} returned HTTP {response.status_code} for "
+                f"{source.url}: {preview}"
+            )
+        options = source.options or {}
+        products = [
+            product
+            for payload in _decode_jsonld_blocks(response.text)
+            for node in _iter_listing_products(payload)
+            if (product := _listing_product(node)) is not None
+        ]
+        filters = _ListingFilters.from_options(options)
+        survivors = [
+            product
+            for product in products
+            if filters.matches(normalize_text(product.name or ""), product.price_clp)
+        ]
+        if not survivors:
+            raise _no_listing_candidates_error(source, products, survivors)
+        preferred_url_contains = _option_str(options, "prefer_url_contains")
+        if preferred_url_contains:
+            preferred = [
+                product
+                for product in survivors
+                if product.url and preferred_url_contains in product.url
+            ]
+            if preferred:
+                survivors = preferred
+        chosen = min(survivors, key=lambda product: product.price_clp)
+        return _build_offer(
+            source,
+            price_clp=chosen.price_clp,
+            availability=chosen.availability,
+            url=chosen.url,
+            title=chosen.name,
+            raw_price=chosen.raw_price,
+            currency=chosen.currency,
+        )
+
+
 ADAPTERS: Mapping[str, Callable[[], PriceSourceAdapter]] = MappingProxyType(
     {
         "mercadolibre": MercadoLibreAdapter,
         "html_product": HtmlProductAdapter,
+        "jsonld_listing": JsonLdListingAdapter,
     }
 )
 

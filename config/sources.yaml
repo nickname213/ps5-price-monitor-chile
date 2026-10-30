@@ -53,13 +53,17 @@ stores:
     enabled: true
 
 sources:
-  # --- Mercado Libre Chile (public search API) -------------------------------
+  # --- Mercado Libre Chile (disabled: the public search API requires a token) ---
+  # Verified 2026-10-30: https://api.mercadolibre.com/sites/MLC/search returns
+  # HTTP 403 without an access token. Enabling these sources requires a valid
+  # Mercado Libre application token in MERCADOLIBRE_ACCESS_TOKEN (see .env.example).
+
   - id: mercadolibre-ps5-slim-standard
     store_id: mercadolibre
     product_id: ps5-slim-standard
     adapter: mercadolibre
     url: "https://api.mercadolibre.com/sites/MLC/search"
-    enabled: true
+    enabled: false
     options:
       query: "playstation 5 slim"
       required_title_terms: ["playstation 5"]
@@ -85,7 +89,7 @@ sources:
     product_id: ps5-slim-digital
     adapter: mercadolibre
     url: "https://api.mercadolibre.com/sites/MLC/search"
-    enabled: true
+    enabled: false
     options:
       query: "playstation 5 digital"
       required_title_terms: ["playstation 5", "digital"]
@@ -111,7 +115,7 @@ sources:
     product_id: ps5-pro
     adapter: mercadolibre
     url: "https://api.mercadolibre.com/sites/MLC/search"
-    enabled: true
+    enabled: false
     options:
       query: "playstation 5 pro"
       required_title_terms: ["playstation 5 pro"]
@@ -132,22 +136,127 @@ sources:
         ]
       limit: 50
 
-  # --- HTML product templates (disabled) -------------------------------------
-  # TEMPLATE ONLY: these sources ship disabled because the CSS selectors must be
-  # verified manually against the live page before enabling them. The adapter also
-  # tries schema.org JSON-LD and Open Graph metadata first, so selectors are a
-  # fallback rather than the primary strategy.
+  # --- Falabella (schema.org ItemList JSON-LD on the search page) --------------
+  # Verified 2026-10-30: the search page returns HTTP 200 with an ItemList whose
+  # ListItems wrap Product nodes, without an access token and without a bot block
+  # for a desktop User-Agent. Falabella titles use "PS5" as often as
+  # "PlayStation 5", so the pro filter matches the tokens every real console
+  # listing carries ("consola", "ps5", "pro") instead of the literal brand.
+  # Accessories are excluded by title term; "mochila"/"bolso" and "memoria" are
+  # listed separately because Falabella publishes them in the same listing.
 
   - id: falabella-ps5-slim-standard
     store_id: falabella
     product_id: ps5-slim-standard
-    adapter: html_product
+    adapter: jsonld_listing
     url: "https://www.falabella.com/falabella-cl/search?Ntt=playstation+5+slim"
-    enabled: false
+    enabled: true
     options:
-      price_selector: null
-      availability_selector: null
-      notes: "Template only: verify the price and availability selectors manually before enabling."
+      required_title_terms: ["playstation 5", "slim"]
+      exclude_title_terms:
+        [
+          "digital",
+          "edicion digital",
+          "edición digital",
+          "pro",
+          "carcasa",
+          "funda",
+          "skin",
+          "control",
+          "mando",
+          "juego",
+          "audifonos",
+          "audífonos",
+          "soporte",
+          "cable",
+          "base",
+          "ventilador",
+          "volante",
+          "camara",
+          "cámara",
+          "repuesto",
+          "tapa",
+          "mochila",
+          "bolso",
+        ]
+
+  - id: falabella-ps5-slim-digital
+    store_id: falabella
+    product_id: ps5-slim-digital
+    adapter: jsonld_listing
+    url: "https://www.falabella.com/falabella-cl/search?Ntt=playstation+5+digital"
+    enabled: true
+    options:
+      required_title_terms: ["playstation 5"]
+      required_any_terms: ["digital", "edicion digital", "edición digital"]
+      exclude_title_terms:
+        [
+          "carcasa",
+          "funda",
+          "skin",
+          "control",
+          "mando",
+          "juego",
+          "audifonos",
+          "audífonos",
+          "soporte",
+          "cable",
+          "base",
+          "ventilador",
+          "volante",
+          "camara",
+          "cámara",
+          "repuesto",
+          "tapa",
+          "unidad de disco externa",
+          "mochila",
+          "bolso",
+          "memora",
+        ]
+
+  - id: falabella-ps5-pro
+    store_id: falabella
+    product_id: ps5-pro
+    adapter: jsonld_listing
+    url: "https://www.falabella.com/falabella-cl/search?Ntt=playstation+5+pro"
+    enabled: true
+    options:
+      required_title_terms: ["consola", "ps5", "pro"]
+      exclude_title_terms:
+        [
+          "slim",
+          "carcasa",
+          "funda",
+          "skin",
+          "control",
+          "mando",
+          "juego",
+          "audifonos",
+          "audífonos",
+          "soporte",
+          "cable",
+          "base",
+          "ventilador",
+          "volante",
+          "camara",
+          "cámara",
+          "repuesto",
+          "tapa",
+          "mochila",
+          "bolso",
+        ]
+
+  # --- HTML product templates (disabled) -------------------------------------
+  # TEMPLATE ONLY: these sources ship disabled because each store either publishes
+  # no ItemList JSON-LD on its search page or blocks non-browser clients, so a
+  # store-specific adapter would be required before enabling them. The adapter
+  # also tries schema.org JSON-LD and Open Graph metadata first, so the CSS
+  # selectors are a fallback rather than the primary strategy.
+  #
+  # - Paris: search page returns HTTP 200 but only Organization/WebPage JSON-LD.
+  # - PC Factory: no ItemList JSON-LD on the search page.
+  # - Ripley: returns HTTP 403 for non-browser clients.
+  # - Lider: serves a bot wall instead of the catalogue.
 
   - id: paris-ps5-slim-standard
     store_id: paris
@@ -158,7 +267,7 @@ sources:
     options:
       price_selector: null
       availability_selector: null
-      notes: "Template only: verify the price and availability selectors manually before enabling."
+      notes: "Paris publishes only Organization/WebPage JSON-LD; a store-specific adapter is required."
 
   - id: pcfactory-ps5-slim-standard
     store_id: pcfactory
@@ -169,7 +278,7 @@ sources:
     options:
       price_selector: null
       availability_selector: null
-      notes: "Template only: verify the price and availability selectors manually before enabling."
+      notes: "PC Factory publishes no ItemList JSON-LD; a store-specific adapter is required."
 
   - id: ripley-ps5-slim-standard
     store_id: ripley
@@ -180,7 +289,7 @@ sources:
     options:
       price_selector: null
       availability_selector: null
-      notes: "Template only: verify the price and availability selectors manually before enabling."
+      notes: "Ripley returns HTTP 403 for non-browser clients; a store-specific adapter is required."
 
   - id: lider-ps5-slim-standard
     store_id: lider
@@ -191,4 +300,4 @@ sources:
     options:
       price_selector: null
       availability_selector: null
-      notes: "Template only: verify the price and availability selectors manually before enabling."
+      notes: "Lider serves a bot wall instead of the catalogue; a store-specific adapter is required."

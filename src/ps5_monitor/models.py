@@ -74,7 +74,7 @@ class Source:
     store_id: str
     store_name: str
     product_id: str
-    adapter: str  # "mercadolibre" | "html_product"
+    adapter: str  # "mercadolibre" | "html_product" | "jsonld_listing"
     url: str
     enabled: bool = True
     options: Mapping[str, Any] = field(default_factory=dict)
@@ -168,6 +168,8 @@ class RunSummary:
     alerts_sent: int
     alerts_failed: int
     errors: tuple[str, ...] = ()
+    alerts_detected: int = 0
+    dry_run: bool = False
 
 
 def stats_key(product_id: str, store_id: str) -> str:

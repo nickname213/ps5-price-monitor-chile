@@ -5,6 +5,7 @@ Every HTTP call is served by ``httpx.MockTransport``; no test touches the networ
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -17,6 +18,7 @@ from ps5_monitor.models import Availability, Offer, Source, utcnow
 from ps5_monitor.price_sources import (
     ADAPTERS,
     HtmlProductAdapter,
+    JsonLdListingAdapter,
     MercadoLibreAdapter,
     SourceError,
     build_adapter,
@@ -29,6 +31,7 @@ from ps5_monitor.price_sources import (
 
 ML_URL = "https://api.mercadolibre.com/sites/MLC/search"
 STORE_URL = "https://store.cl/playstation-5-slim"
+FALABELLA_URL = "https://www.falabella.com/falabella-cl/search?Ntt=playstation+5+slim"
 
 
 def make_source(
@@ -39,11 +42,13 @@ def make_source(
     enabled: bool = True,
     source_id: str = "src-1",
     product_id: str = "ps5-slim-standard",
+    store_id: str = "mercadolibre",
+    store_name: str = "Mercado Libre Chile",
 ) -> Source:
     return Source(
         id=source_id,
-        store_id="mercadolibre",
-        store_name="Mercado Libre Chile",
+        store_id=store_id,
+        store_name=store_name,
         product_id=product_id,
         adapter=adapter,
         url=url,
@@ -359,6 +364,38 @@ def test_mercadolibre_requires_a_query() -> None:
             MercadoLibreAdapter().fetch(source, client)
 
 
+def test_mercadolibre_required_any_terms_filters_candidates() -> None:
+    payload = ml_payload(
+        ml_result("PlayStation 5 Slim", 549990),
+        ml_result("PlayStation 5 Slim Digital", 499990),
+    )
+    source = make_source(
+        options={
+            "query": "playstation 5 slim",
+            "required_title_terms": ["playstation 5"],
+            "required_any_terms": ["digital"],
+        }
+    )
+    with make_client(lambda request: httpx.Response(200, json=payload)) as client:
+        offer = MercadoLibreAdapter().fetch(source, client)
+
+    assert offer.price_clp == 499990
+    assert offer.title == "PlayStation 5 Slim Digital"
+
+
+def test_mercadolibre_without_required_any_terms_keeps_every_candidate() -> None:
+    payload = ml_payload(
+        ml_result("PlayStation 5 Slim Digital", 559990),
+        ml_result("PlayStation 5 Slim", 499990),
+    )
+    source = make_source(options={"query": "playstation 5 slim"})
+    with make_client(lambda request: httpx.Response(200, json=payload)) as client:
+        offer = MercadoLibreAdapter().fetch(source, client)
+
+    assert offer.price_clp == 499990
+    assert offer.title == "PlayStation 5 Slim"
+
+
 # --- HTML product pages ----------------------------------------------------
 
 JSONLD_SINGLE = """
@@ -503,6 +540,377 @@ def test_html_non_2xx_raises() -> None:
             HtmlProductAdapter().fetch(source, client)
 
 
+# --- JSON-LD search listings -----------------------------------------------
+
+
+def jsonld_offer(
+    price: str | int,
+    *,
+    currency: str | None = "CLP",
+    availability: str | None = None,
+    url: str | None = None,
+) -> dict[str, Any]:
+    data: dict[str, Any] = {"@type": "Offer", "price": price}
+    if currency is not None:
+        data["priceCurrency"] = currency
+    if availability is not None:
+        data["availability"] = availability
+    if url is not None:
+        data["url"] = url
+    return data
+
+
+def jsonld_product(
+    name: str,
+    offers: dict[str, Any] | list[dict[str, Any]],
+    *,
+    url: str = "https://www.falabella.com/falabella-cl/product/1/ps5",
+) -> dict[str, Any]:
+    return {"@type": "Product", "name": name, "url": url, "offers": offers}
+
+
+def item_list(*products: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": index, "item": product}
+            for index, product in enumerate(products, start=1)
+        ],
+    }
+
+
+def listing_html(*payloads: Any, raw_blocks: tuple[str, ...] = ()) -> str:
+    blocks = "".join(
+        '<script type="application/ld+json">' + json.dumps(payload) + "</script>"
+        for payload in payloads
+    )
+    blocks += "".join(
+        '<script type="application/ld+json">' + block + "</script>"
+        for block in raw_blocks
+    )
+    return f"<html><head>{blocks}</head><body></body></html>"
+
+
+def listing_source(options: dict[str, Any] | None = None) -> Source:
+    return make_source(
+        adapter="jsonld_listing",
+        url=FALABELLA_URL,
+        options=options,
+        store_id="falabella",
+        store_name="Falabella",
+    )
+
+
+def fetch_listing(html: str, *, options: dict[str, Any] | None = None) -> Offer:
+    with make_client(lambda request: httpx.Response(200, text=html)) as client:
+        return JsonLdListingAdapter().fetch(listing_source(options), client)
+
+
+STANDARD_FILTERS: dict[str, Any] = {
+    "required_title_terms": ["playstation 5", "slim"],
+    "exclude_title_terms": [
+        "digital",
+        "edicion digital",
+        "edición digital",
+        "pro",
+        "volante",
+        "mando",
+    ],
+}
+
+DIGITAL_FILTERS: dict[str, Any] = {
+    "required_title_terms": ["playstation 5"],
+    "required_any_terms": ["digital", "edicion digital", "edición digital"],
+}
+
+GRAPH_WRAPPED = {
+    "@context": "https://schema.org",
+    "@graph": [
+        {"@type": "WebPage", "name": "Resultados"},
+        item_list(jsonld_product("Consola PlayStation 5 Slim", [jsonld_offer("599990")])),
+    ],
+}
+
+TOP_LEVEL_PRODUCT = jsonld_product(
+    "Consola PlayStation 5 Pro", [jsonld_offer("799990")]
+)
+
+
+def test_jsonld_listing_picks_the_cheapest_surviving_product() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product(
+                "Consola PS5 PlayStation 5 Slim (Edición Digital)",
+                [jsonld_offer("499990")],
+            ),
+            jsonld_product(
+                "Mando inalámbrico DualSense PlayStation 5 Slim",
+                [jsonld_offer("59990")],
+            ),
+            jsonld_product(
+                "CONSOLA PLAYSTATION 5 SLIM NUEVA",
+                [jsonld_offer("1067990")],
+            ),
+            jsonld_product(
+                "Consola PlayStation 5 Slim",
+                [jsonld_offer("589990")],
+                url="https://www.falabella.com/falabella-cl/product/2/ps5-slim",
+            ),
+        )
+    )
+    offer = fetch_listing(html, options=STANDARD_FILTERS)
+
+    assert offer.price_clp == 589990
+    assert offer.title == "Consola PlayStation 5 Slim"
+    assert offer.url == "https://www.falabella.com/falabella-cl/product/2/ps5-slim"
+    assert offer.raw_price == "589990"
+    assert offer.currency == "CLP"
+    assert offer.product_id == "ps5-slim-standard"
+    assert offer.source_id == "src-1"
+    assert offer.store_id == "falabella"
+    assert offer.store_name == "Falabella"
+
+
+def test_jsonld_listing_excludes_accessories_by_title() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product(
+                "Volante de carreras para PlayStation 5 Slim",
+                [jsonld_offer("129990")],
+            ),
+            jsonld_product(
+                "Mando inalámbrico DualSense PlayStation 5 Slim",
+                [jsonld_offer("59990")],
+            ),
+            jsonld_product("Consola PlayStation 5 Slim", [jsonld_offer("549990")]),
+        )
+    )
+    offer = fetch_listing(html, options=STANDARD_FILTERS)
+
+    assert offer.price_clp == 549990
+    assert offer.title == "Consola PlayStation 5 Slim"
+
+
+def test_jsonld_listing_required_any_terms_selects_the_digital_edition() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product("Consola PlayStation 5 Slim", [jsonld_offer("549990")]),
+            jsonld_product(
+                "Consola PlayStation 5 Slim Edición Digital",
+                [jsonld_offer("499990")],
+            ),
+        )
+    )
+    offer = fetch_listing(html, options=DIGITAL_FILTERS)
+
+    assert offer.price_clp == 499990
+    assert offer.title == "Consola PlayStation 5 Slim Edición Digital"
+
+
+def test_jsonld_listing_required_any_terms_misses_the_standard_edition() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product("Consola PlayStation 5 Slim", [jsonld_offer("549990")]),
+        )
+    )
+    with pytest.raises(SourceError) as excinfo:
+        fetch_listing(html, options=DIGITAL_FILTERS)
+
+    message = str(excinfo.value)
+    assert "returned 1 products" in message
+    assert "0 survived" in message
+
+
+def test_jsonld_listing_standard_filter_rejects_the_digital_edition() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product(
+                "PlayStation 5 Slim (Edición Digital)", [jsonld_offer("499990")]
+            ),
+            jsonld_product("PlayStation 5 Slim", [jsonld_offer("569990")]),
+        )
+    )
+    offer = fetch_listing(html, options=STANDARD_FILTERS)
+
+    assert offer.price_clp == 569990
+    assert offer.title == "PlayStation 5 Slim"
+
+
+def test_jsonld_listing_uses_the_cheapest_clp_offer_per_product() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product(
+                "Consola PlayStation 5 Slim",
+                [
+                    jsonld_offer("749990"),
+                    jsonld_offer("689990"),
+                    jsonld_offer("669990"),
+                ],
+            )
+        )
+    )
+    offer = fetch_listing(html, options=STANDARD_FILTERS)
+
+    assert offer.price_clp == 669990
+    assert offer.raw_price == "669990"
+
+
+def test_jsonld_listing_prefers_a_clp_offer_over_a_cheaper_foreign_price() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product(
+                "Consola PlayStation 5 Slim",
+                [
+                    jsonld_offer("699", currency="USD"),
+                    jsonld_offer("649990", currency="CLP"),
+                ],
+            )
+        )
+    )
+    offer = fetch_listing(html, options=STANDARD_FILTERS)
+
+    assert offer.price_clp == 649990
+    assert offer.currency == "CLP"
+
+
+def test_jsonld_listing_falls_back_to_the_cheapest_non_clp_offer() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product(
+                "Consola PlayStation 5 Slim",
+                [
+                    jsonld_offer("799", currency="USD"),
+                    jsonld_offer("699", currency="USD"),
+                ],
+            )
+        )
+    )
+    offer = fetch_listing(html, options=STANDARD_FILTERS)
+
+    assert offer.price_clp == 699
+    assert offer.currency == "USD"
+
+
+def test_jsonld_listing_max_price_filters_overpriced_listings() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product("Consola PlayStation 5 Slim", [jsonld_offer("1199990")]),
+            jsonld_product("Consola PlayStation 5 Slim 1TB", [jsonld_offer("699990")]),
+        )
+    )
+    offer = fetch_listing(
+        html, options={**STANDARD_FILTERS, "max_price_clp": 800000}
+    )
+
+    assert offer.price_clp == 699990
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_price"),
+    [
+        (GRAPH_WRAPPED, 599990),
+        (TOP_LEVEL_PRODUCT, 799990),
+    ],
+)
+def test_jsonld_listing_parses_graph_and_top_level_product_blocks(
+    payload: Any, expected_price: int
+) -> None:
+    offer = fetch_listing(listing_html(payload))
+
+    assert offer.price_clp == expected_price
+
+
+def test_jsonld_listing_skips_malformed_blocks_next_to_valid_ones() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product("Consola PlayStation 5 Slim", [jsonld_offer("599990")])
+        ),
+        raw_blocks=("{ this is not valid json }",),
+    )
+    offer = fetch_listing(html)
+
+    assert offer.price_clp == 599990
+
+
+def test_jsonld_listing_parses_html_escaped_jsonld_blocks() -> None:
+    payload = item_list(
+        jsonld_product(
+            "Consola PS5 PlayStation 5 Slim (Edición Digital)",
+            [jsonld_offer("669990")],
+        )
+    )
+    escaped = json.dumps(payload).replace('"', "&quot;")
+    html = (
+        '<html><head><script type="application/ld+json">'
+        + escaped
+        + "</script></head></html>"
+    )
+    offer = fetch_listing(html, options=DIGITAL_FILTERS)
+
+    assert offer.price_clp == 669990
+
+
+def test_jsonld_listing_prefers_a_url_match_before_choosing_the_cheapest() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product(
+                "Consola PlayStation 5 Slim Digital",
+                [jsonld_offer("499990")],
+                url="https://www.falabella.com/falabella-cl/product/1/digital",
+            ),
+            jsonld_product(
+                "Consola PlayStation 5 Slim Digital",
+                [jsonld_offer("519990")],
+                url="https://www.falabella.com/falabella-cl/product/2/oferta-oficial",
+            ),
+        )
+    )
+    offer = fetch_listing(
+        html, options={**DIGITAL_FILTERS, "prefer_url_contains": "oferta-oficial"}
+    )
+
+    assert offer.price_clp == 519990
+
+
+def test_jsonld_listing_raises_when_the_listing_is_empty() -> None:
+    with pytest.raises(SourceError) as excinfo:
+        fetch_listing("<html><body>Sin resultados</body></html>")
+
+    message = str(excinfo.value)
+    assert "returned 0 products" in message
+    assert "0 survived" in message
+
+
+def test_jsonld_listing_reports_counts_and_samples_when_filtered_out() -> None:
+    html = listing_html(
+        item_list(
+            jsonld_product("Consola PlayStation 5 Pro", [jsonld_offer("749990")]),
+            jsonld_product("Consola PlayStation 5 Digital", [jsonld_offer("699990")]),
+        )
+    )
+    with pytest.raises(SourceError) as excinfo:
+        fetch_listing(html, options=STANDARD_FILTERS)
+
+    message = str(excinfo.value)
+    assert "returned 2 products" in message
+    assert "0 survived" in message
+    assert "Consola PlayStation 5 Pro" in message
+    assert "749990" in message
+
+
+def test_jsonld_listing_non_2xx_raises_with_status_and_body_preview() -> None:
+    body = "upstream exploded " + ("x" * 300)
+    with make_client(lambda request: httpx.Response(503, text=body)) as client:
+        with pytest.raises(SourceError) as excinfo:
+            JsonLdListingAdapter().fetch(listing_source(), client)
+
+    message = str(excinfo.value)
+    assert "503" in message
+    assert "upstream exploded" in message
+    assert "x" * 201 not in message
+
+
 # --- fetch_source / fetch_all / build_adapter ------------------------------
 
 
@@ -593,7 +1001,8 @@ def test_fetch_all_does_not_sleep_by_default(monkeypatch: pytest.MonkeyPatch) ->
 def test_build_adapter_returns_registered_adapters() -> None:
     assert isinstance(build_adapter("mercadolibre"), MercadoLibreAdapter)
     assert isinstance(build_adapter("html_product"), HtmlProductAdapter)
-    assert set(ADAPTERS) == {"mercadolibre", "html_product"}
+    assert isinstance(build_adapter("jsonld_listing"), JsonLdListingAdapter)
+    assert set(ADAPTERS) == {"mercadolibre", "html_product", "jsonld_listing"}
 
 
 def test_build_adapter_unknown_name_lists_known_adapters() -> None:

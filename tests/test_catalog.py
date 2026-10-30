@@ -103,7 +103,7 @@ def test_seed_catalog_mercadolibre_sources(catalog) -> None:
     sources = [source for source in catalog.sources if source.adapter == "mercadolibre"]
 
     assert len(sources) == 3
-    assert all(source.enabled for source in sources)
+    assert all(not source.enabled for source in sources)
     assert {source.product_id for source in sources} == {
         "ps5-slim-standard",
         "ps5-slim-digital",
@@ -115,14 +115,38 @@ def test_seed_catalog_mercadolibre_sources(catalog) -> None:
     assert all(isinstance(source.options.get("query"), str) for source in sources)
 
 
+def test_seed_catalog_falabella_jsonld_sources(catalog) -> None:
+    sources = [source for source in catalog.sources if source.adapter == "jsonld_listing"]
+
+    assert len(sources) == 3
+    assert all(source.enabled for source in sources)
+    assert all(source.store_id == "falabella" for source in sources)
+    assert all(source.store_name == "Falabella" for source in sources)
+    assert {source.product_id for source in sources} == {
+        "ps5-slim-standard",
+        "ps5-slim-digital",
+        "ps5-pro",
+    }
+    assert all(source.url.startswith("https://www.falabella.com/") for source in sources)
+    assert all(source.options.get("required_title_terms") for source in sources)
+
+    digital = next(source for source in sources if source.product_id == "ps5-slim-digital")
+    assert "digital" in digital.options["required_any_terms"]
+
+    standard = next(
+        source for source in sources if source.product_id == "ps5-slim-standard"
+    )
+    assert "digital" in standard.options["exclude_title_terms"]
+    assert "pro" in standard.options["exclude_title_terms"]
+
+
 def test_seed_catalog_html_templates_are_disabled(catalog) -> None:
     sources = [source for source in catalog.sources if source.adapter == "html_product"]
 
-    assert len(sources) == 5
+    assert len(sources) == 4
     assert all(not source.enabled for source in sources)
     assert all(source.product_id == "ps5-slim-standard" for source in sources)
     assert {source.store_id for source in sources} == {
-        "falabella",
         "paris",
         "pcfactory",
         "ripley",
@@ -135,12 +159,13 @@ def test_seed_catalog_resolves_store_names(catalog) -> None:
     by_id = {source.id: source for source in catalog.sources}
 
     assert by_id["mercadolibre-ps5-pro"].store_name == "Mercado Libre Chile"
+    assert by_id["falabella-ps5-pro"].store_name == "Falabella"
     assert by_id["paris-ps5-slim-standard"].store_name == "París"
     assert by_id["lider-ps5-slim-standard"].store_name == "Lider"
 
 
 def test_seed_catalog_has_no_unexpected_sources(catalog) -> None:
-    assert len(catalog.sources) == 8
+    assert len(catalog.sources) == 10
     assert all(source.id and source.url for source in catalog.sources)
 
 
