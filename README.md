@@ -4,7 +4,7 @@ A Python monitor that tracks PlayStation 5 prices in Chilean stores, stores the 
 history in Firebase Cloud Firestore, and notifies you through Telegram when a price
 reaches your target or drops significantly.
 
-Built to run on free-tier infrastructure (PythonAnywhere scheduled task + Firestore
+Built to run on free-tier infrastructure (GitHub Actions scheduled workflow + Firestore
 free quota + Telegram Bot API) with no computer left on at home.
 
 ## What it does
@@ -53,8 +53,13 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements-dev.txt   # runtime + pytest
+pip install -e .                      # makes `python -m ps5_monitor.main` importable
 cp .env.example .env                  # then fill in your values
 ```
+
+Without the editable install the package is not importable from the repository root and
+`python -m ps5_monitor.main` fails with `ModuleNotFoundError: No module named
+'ps5_monitor'`; in that case prefix the commands with `PYTHONPATH=src`.
 
 Validate the project without touching the network or Firestore:
 
@@ -128,27 +133,49 @@ python -m ps5_monitor.main check-config --test-telegram
 
 Exit codes: `0` ok, `1` partial failure, `2` failed / usage error, `3` config error.
 
-## Deploying on PythonAnywhere
+## Deploying on GitHub Actions
 
-1. Create a free account and upload the project (or clone it).
-2. Create a virtualenv and install `requirements.txt`.
-3. Upload your Firebase service account JSON and set
-   `FIREBASE_CREDENTIALS_PATH` in the scheduled task environment.
-4. Create a **Scheduled Task** (free tier allows daily execution) that runs:
+`.github/workflows/monitor.yml` runs one monitoring pass on a schedule (every two hours,
+plus a morning digest at 08:03 `America/Santiago`) and can also be started manually from
+the **Actions** tab. Public repositories get unlimited Actions minutes.
+
+1. Create the Telegram bot with @BotFather, send it a message once, and read your
+   `chat_id` from `https://api.telegram.org/bot<TOKEN>/getUpdates`.
+2. Set the repository secrets. The service account is passed base64-encoded because
+   Actions secrets are single-line:
 
    ```bash
-   /home/<user>/.virtualenvs/ps5/bin/python -m ps5_monitor.main run --daily-summary
+   # Linux / macOS
+   base64 -w0 credential-json/<service-account>.json | gh secret set FIREBASE_CREDENTIALS_JSON_B64
+   # Windows PowerShell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("credential-json/<service-account>.json")) | gh secret set FIREBASE_CREDENTIALS_JSON_B64
+
+   gh secret set FIREBASE_PROJECT_ID
+   gh secret set TELEGRAM_BOT_TOKEN
+   gh secret set TELEGRAM_CHAT_ID
    ```
 
-   with the working directory set to the project root and the schedule set to
-   **daily at 08:00 (Chile time)**. The `--daily-summary` flag sends a daily
-   digest email even when no offer is detected; immediate alert emails are still
-   sent whenever a real offer appears.
-5. Create a Telegram bot with @BotFather, send it a message once, and obtain your
-   `chat_id` (for example with `https://api.telegram.org/bot<TOKEN>/getUpdates`).
-6. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in the task environment.
+   Optional: `MERCADOLIBRE_ACCESS_TOKEN`, and `EMAIL_TO`, `EMAIL_FROM`, `SMTP_HOST`,
+   `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` to enable the email channel. An unset secret
+   resolves to an empty string, which the configuration treats as "not configured".
+3. Trigger a manual run with **dry_run** enabled and confirm the stores answer, then
+   disable it on the next run to start persisting.
 
-No home computer needs to stay on: PythonAnywhere runs the task for you.
+The workflow materializes the service account into the runner's temporary directory, so
+no credential is ever committed. Note that Actions runners use datacenter IP addresses:
+if a store starts returning `403` or connection errors only in CI, that is the reason.
+
+### Why not PythonAnywhere
+
+This project previously documented a free PythonAnywhere scheduled task. That no longer
+works, for two independent reasons verified against the PythonAnywhere documentation:
+
+- Scheduled tasks are unavailable on free accounts created after 2026-01-15, and were
+  limited to one run per day.
+- Free accounts only reach an allowlisted set of outbound hosts. `api.mercadolibre.com`,
+  `*.googleapis.com` and `api.telegram.org` are listed; `www.falabella.com`,
+  `www.paris.cl`, `www.ripley.cl`, `www.lider.cl` and `www.pcfactory.cl` are not, so the
+  scraping sources cannot be reached without a paid plan.
 
 ## Adding a store
 
