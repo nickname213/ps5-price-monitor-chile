@@ -162,11 +162,37 @@ Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
 | T5 | `pytest -o addopts="" -q` | 207 passed in 4.17s | `6deabc0` |
 | T6 | `pytest -o addopts="" -q` | 207 passed in 4.17s | `51f27b8` |
 | Live | `run --dry-run` + `run` (x2) | 3 offers persisted, 0 on 2nd run (dedup verified), 0 alerts (all above target) | `51f27b8` |
-| T7 local | `pytest -q` | 145 passed, fully offline | `b14c9d8` |
+| T7 local | `python -m pytest -p no:cacheprovider` | 211 passed in 1.39s, fully offline (corrects the earlier "145 passed" miscount for `b14c9d8`) | `b14c9d8` |
 | T7 local | `PYTHONPATH=src python -m ps5_monitor.main check-config` | catalog OK (3 products, 6 stores, 10 sources), firestore OK, telegram OK | `b14c9d8` |
 | T7 local | `PYTHONPATH=src python -m ps5_monitor.main run --dry-run` | partial, exit 1: 2 sources ok, `falabella-ps5-slim-standard` 0 of 28 survived filtering | `b14c9d8` |
 | T7 CI | `gh workflow run monitor.yml --ref feat/github-actions-monitor -f dry_run=true` (run `48333742396`) | job green in 23s; Falabella returned **HTTP 200** for all three queries from runner IPs; ps5-pro 2449990 and ps5-slim-digital 1149990 CLP read correctly; exit 1 surfaced as a warning, not a red schedule | `574853b` |
 | Host evaluation | Vercel and PythonAnywhere official docs (2026-12-09) | Vercel Hobby: daily cron only. PythonAnywhere: no scheduled tasks on free accounts created after 2026-01-15, and the free outbound allowlist excludes falabella.com, paris.cl, ripley.cl, lider.cl, pcfactory.cl | `b14c9d8` |
+| T7 review | Blind read-only review of `aaa4a45..b3e0cd1` against the GitHub Actions context-availability table, the schedule docs, and the CLI source | Two real defects: the bot token reaches the pass log through httpx INFO request lines; an unexpected crash exits 1 and the schedule tolerates 1 as "partial" | `b3e0cd1` |
+| T7 review fix | `python -m pytest -p no:cacheprovider` | 215 passed in 1.36s: +2 logging tests (token absent at INFO, still absent at DEBUG), +2 exit-code tests (crash yields 2, `ConfigError` still yields 3) | working tree |
+| T7 review fix | Offline `httpx.MockTransport` capture with and without the logger pin | Without the pin the stream holds `.../bot123456789:SECRET-BOT-TOKEN/sendMessage`; with `configure_logging("INFO")` the stream is empty | working tree |
+| T7 review fix | `.venv\Scripts\python.exe -c "yaml.safe_load(...)"` on `monitor.yml` | Loads; 10 named steps, `Detect crash` present before the tolerating guard | working tree |
+| T7 review fix | `bash` run of the extracted "Resolve pass arguments" script for six event cases | schedule regular -> `run`; schedule digest -> `run --daily-summary`; dispatch dry-run -> `run --dry-run`; dispatch both -> `run --daily-summary --dry-run`; dispatch plain -> `run`; unrecognized cron -> `run` plus `::warning::unrecognized schedule expression...`; `set -euo pipefail` never aborts the step | working tree |
+| T7 review fix | `bash` run of the extracted guard predicate for pass logs with and without a traceback | exit 1 with a traceback -> step runs and fails; exit 1 clean -> step skipped; exit 0 -> skipped; exit 2 and 3 -> fail | working tree |
+
+## Review Follow-up (T7)
+
+Two findings from the read-only review of the workflow were fixed on top of `b3e0cd1`:
+
+- **Credential in the log stream.** `configure_logging` set the root level, which enabled
+  `httpx` INFO request lines; those print the full Telegram URL and the bot token sits in
+  its path. The HTTP client loggers are now pinned to WARNING inside `configure_logging`, so
+  no log level can put a credential in the pass log that the summary tails.
+- **Crash reported as partial.** `main()` converted only `ConfigError`, `CatalogError` and
+  `OSError` to exit 3, so any other exception left the interpreter to exit 1 — the code the
+  contract reserves for a partial pass, which the schedule tolerates. `main()` now logs the
+  traceback and returns 2. `monitor.yml` additionally greps the pass log for a traceback and
+  forces the run red even if a future code path bypasses that handler.
+
+The workflow also stopped interpolating `${{ }}` into a shell command line (arguments now
+travel through `env: ARGS`), neutralizes carriage returns and backticks before embedding the
+pass log in the public job summary, warns instead of silently dropping the digest when the
+triggering cron matches neither known schedule, and drops the per-run `pip` self-upgrade in
+favour of `cache: pip`.
 
 ## Open Issues Found During T7
 

@@ -118,7 +118,9 @@ python -m ps5_monitor.main run --dry-run
 python -m ps5_monitor.main run --product ps5-pro --source falabella-ps5-pro
 ```
 
-For a daily digest email (even when there is no offer), add `--daily-summary`:
+For a daily digest (even when there is no offer), add `--daily-summary`. It is delivered
+through the email channel when SMTP is configured and falls back to the main notifier
+otherwise:
 
 ```bash
 python -m ps5_monitor.main run --daily-summary
@@ -131,18 +133,26 @@ python -m ps5_monitor.main check-config
 python -m ps5_monitor.main check-config --test-telegram
 ```
 
-Exit codes: `0` ok, `1` partial failure, `2` failed / usage error, `3` config error.
+Exit codes: `0` ok, `1` partial failure, `2` failed / usage error / unexpected crash,
+`3` config error. An error the CLI does not recognize is logged with its traceback and
+reported as `2`, so a schedule can never mistake a crash for a partial pass.
 
 ## Deploying on GitHub Actions
 
 `.github/workflows/monitor.yml` runs one monitoring pass on a schedule (every two hours,
 plus a morning digest at 08:03 `America/Santiago`) and can also be started manually from
-the **Actions** tab. Public repositories get unlimited Actions minutes.
+the **Actions** tab. Public repositories get free Actions minutes with no monthly cap.
+
+Two scheduling rules decide whether the pass ever runs: scheduled workflows only run from
+the repository's **default branch**, so this file has to be merged there first; and GitHub
+automatically **disables a scheduled workflow in a public repository after 60 days with no
+repository activity**, which you then re-enable from the Actions tab.
 
 1. Create the Telegram bot with @BotFather, send it a message once, and read your
    `chat_id` from `https://api.telegram.org/bot<TOKEN>/getUpdates`.
-2. Set the repository secrets. The service account is passed base64-encoded because
-   Actions secrets are single-line:
+2. Set the repository secrets. The service account is passed base64-encoded so a trailing
+   newline or a CRLF conversion can never mangle the JSON on its way into the secret.
+   (Actions does accept multi-line secret values; base64 is simply the reproducible path.)
 
    ```bash
    # Linux / macOS
@@ -164,6 +174,15 @@ the **Actions** tab. Public repositories get unlimited Actions minutes.
 The workflow materializes the service account into the runner's temporary directory, so
 no credential is ever committed. Note that Actions runners use datacenter IP addresses:
 if a store starts returning `403` or connection errors only in CI, that is the reason.
+
+The job environment is the whole configuration surface of a scheduled pass: it wires
+Firebase, Telegram and the optional email channel, and nothing else. The alert policy
+(`ALERT_COOLDOWN_HOURS`, `DROP_ALERT_PCT`, `MIN_REPEAT_DELTA_CLP`,
+`HISTORY_HEARTBEAT_HOURS`), the HTTP tuning (`HTTP_TIMEOUT_SECONDS`,
+`REQUEST_DELAY_SECONDS`, `HTTP_USER_AGENT`) and the Twilio SMS channel are not forwarded, so
+they keep their code defaults and SMS alerts never fire from CI. A local `.env` therefore
+does not change what the schedule does; add the names you need to the `env:` block of
+`monitor.yml` to opt in.
 
 ### Why not PythonAnywhere
 

@@ -12,8 +12,14 @@ import pytest
 
 from fakes import FailingNotifier, FakeAdapter, InMemoryPriceStore, RecordingNotifier
 from ps5_monitor.catalog import Catalog
-from ps5_monitor.config import Settings
-from ps5_monitor.main import build_run_id, main, run_monitor, seed_catalog
+from ps5_monitor.config import ConfigError, Settings
+from ps5_monitor.main import (
+    build_run_id,
+    configure_logging,
+    main,
+    run_monitor,
+    seed_catalog,
+)
 from ps5_monitor.models import (
     AlertStatus,
     Availability,
@@ -25,7 +31,7 @@ from ps5_monitor.models import (
     Store,
     stats_key,
 )
-from ps5_monitor.notifications import Notifier
+from ps5_monitor.notifications import Notifier, TelegramNotifier
 
 NOW = datetime(2026, 10, 30, 12, 0, tzinfo=timezone.utc)
 PRODUCT_ID = "ps5-slim-standard"
@@ -637,3 +643,95 @@ def test_main_run_dry_run_exits_zero_without_writes(
     assert store.alerts == []
     assert store.runs == {}
     assert notifier.messages == []
+
+
+# --- logging and crash exit codes --------------------------------------------
+
+
+def test_configure_logging_keeps_credentials_out_of_the_log_stream(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The HTTP client logs full URLs, and the Telegram URL carries the bot token."""
+    configure_logging("INFO")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        notifier = TelegramNotifier("123456789:SECRET-BOT-TOKEN", "-1001234", client=client)
+        with caplog.at_level(logging.INFO):
+            delivery = notifier.send("offer detected")
+    finally:
+        client.close()
+
+    assert delivery.ok
+    assert [record.name for record in caplog.records if record.name.startswith("http")] == []
+    assert "SECRET-BOT-TOKEN" not in caplog.text
+
+
+def test_configure_logging_pins_http_client_loggers_even_at_debug(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A DEBUG pass must not start printing request lines again."""
+    configure_logging("DEBUG")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        with caplog.at_level(logging.DEBUG):
+            response = client.get("https://api.telegram.org/bot123456789:SECRET-BOT-TOKEN")
+    finally:
+        client.close()
+
+    assert response.status_code == 200
+    assert "SECRET-BOT-TOKEN" not in caplog.text
+
+
+class CrashingStore:
+    """Store that fails the way a broken credential or a Firestore error does."""
+
+    def list_products(self) -> list[Product]:
+        raise ValueError("Service account info was not in the expected format")
+
+
+def test_main_returns_failed_when_an_unexpected_error_crashes_a_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A crash must not collide with exit code 1, which means "partial" to a scheduler."""
+
+    def load(cls: type[Settings], dotenv_path: str = ".env") -> Settings:
+        return Settings(request_delay_seconds=0.0)
+
+    monkeypatch.setattr(Settings, "load", classmethod(load))
+    caplog.set_level(logging.ERROR, logger="ps5_monitor")
+
+    client = make_client()
+    try:
+        code = main(
+            ["run"],
+            store=CrashingStore(),
+            notifier=RecordingNotifier(),
+            http_client=client,
+        )
+    finally:
+        client.close()
+
+    assert code == 2
+    assert "unexpected error while running run" in caplog.text
+    assert [record for record in caplog.records if record.exc_info]
+
+
+def test_main_still_maps_a_configuration_error_to_three(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The new catch-all must not swallow the documented configuration exit code."""
+    def load(cls: type[Settings], dotenv_path: str = ".env") -> Settings:
+        raise ConfigError("TELEGRAM_BOT_TOKEN is required")
+
+    monkeypatch.setattr(Settings, "load", classmethod(load))
+
+    assert main(["run"]) == 3

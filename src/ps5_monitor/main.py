@@ -7,8 +7,8 @@ notifier from ``Settings``.
 
 The CLI exposes three subcommands: ``run`` (one monitoring pass), ``seed`` (upsert the
 YAML catalog), and ``check-config`` (offline configuration validation). Exit codes are
-stable so a scheduled task can alert on them: ``0`` ok, ``1`` partial, ``2`` failed,
-``3`` configuration error.
+stable so a scheduled task can alert on them: ``0`` ok, ``1`` partial, ``2`` failed /
+usage error / unexpected crash, ``3`` configuration error.
 """
 
 from __future__ import annotations
@@ -48,6 +48,9 @@ LOGGER = logging.getLogger("ps5_monitor")
 _EXIT_CODES = {"ok": 0, "partial": 1, "failed": 2}
 _CONFIG_EXIT_CODE = 3
 _TELEGRAM_TEST_MESSAGE = "ps5-price-monitor-chile: prueba de configuración"
+# The Telegram Bot API puts the bot token in the request URL, and the HTTP client loggers
+# print full URLs at INFO. Pinning them to WARNING keeps a credential out of every log.
+_HTTP_CLIENT_LOGGERS = ("httpx", "httpcore")
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -68,6 +71,10 @@ def configure_logging(level: str) -> None:
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # Applied after basicConfig so even a DEBUG root level cannot leak a bot token, which
+    # lives inside the request URL those loggers print.
+    for name in _HTTP_CLIENT_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 # --- orchestration -----------------------------------------------------------
@@ -628,6 +635,12 @@ def main(
     except (ConfigError, CatalogError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return _CONFIG_EXIT_CODE
+    except Exception:
+        # Anything else is a bug or an upstream failure. Left alone it would exit with the
+        # interpreter's default 1, which the contract reserves for a partial pass, so an
+        # unattended schedule could never tell a crash from a store that changed its markup.
+        LOGGER.exception("unexpected error while running %s", args.command)
+        return _EXIT_CODES["failed"]
 
     parser.print_help()
     return 2

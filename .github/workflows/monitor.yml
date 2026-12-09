@@ -2,7 +2,8 @@
 #
 # The CLI is a one-shot batch process, so each run below is exactly one pass: fetch all
 # enabled sources, persist prices, evaluate the alert policy, and notify. Exit codes are
-# documented in src/ps5_monitor/main.py: 0 ok, 1 partial, 2 failed, 3 configuration error.
+# documented in src/ps5_monitor/main.py: 0 ok, 1 partial, 2 failed (including an unexpected
+# crash), 3 configuration error.
 #
 # Note on PYTHONPATH: the package lives in src/ and is not installed as a distribution,
 # so every invocation needs PYTHONPATH=src (the same way pytest's pythonpath setting does).
@@ -25,7 +26,7 @@ on:
         type: boolean
         default: false
       daily_summary:
-        description: "Send the daily summary digest email"
+        description: "Send the daily summary through the configured notifier (email when SMTP is set, otherwise Telegram)"
         type: boolean
         default: false
 
@@ -44,6 +45,13 @@ jobs:
     timeout-minutes: 10
 
     env:
+      # Intentionally the complete configuration surface of a scheduled pass. The alert
+      # policy (ALERT_COOLDOWN_HOURS, DROP_ALERT_PCT, MIN_REPEAT_DELTA_CLP,
+      # HISTORY_HEARTBEAT_HOURS), the HTTP tuning (HTTP_TIMEOUT_SECONDS,
+      # REQUEST_DELAY_SECONDS, HTTP_USER_AGENT) and the Twilio SMS channel stay at their
+      # code defaults here; they are not secrets and are not wired through Actions.
+      # Change them in this block if a pass ever needs to. See the deployment section of
+      # README.md.
       PYTHONPATH: src
       FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -68,9 +76,10 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Install dependencies
-        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+        run: pip install -r requirements.txt
 
       - name: Materialize Firebase credentials
         env:
@@ -101,8 +110,16 @@ jobs:
         run: |
           set -euo pipefail
           ARGS="run"
-          if [ "$EVENT_NAME" = "schedule" ] && [ "$SCHEDULE" = "3 8 * * *" ]; then
-            ARGS="$ARGS --daily-summary"
+          # Kept in sync with the two cron expressions in on.schedule at the top of this file.
+          DIGEST_CRON="3 8 * * *"
+          REGULAR_CRON="17 */2 * * *"
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            if [ "$SCHEDULE" = "$DIGEST_CRON" ]; then
+              ARGS="$ARGS --daily-summary"
+            elif [ "$SCHEDULE" != "$REGULAR_CRON" ]; then
+              # A renamed or reformatted cron would otherwise drop the digest silently.
+              echo "::warning::unrecognized schedule expression, no pass arguments derived from it: $SCHEDULE"
+            fi
           fi
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ "$INPUT_DAILY_SUMMARY" = "true" ]; then
@@ -117,9 +134,13 @@ jobs:
 
       - name: Run monitoring pass
         id: pass
+        env:
+          # The resolved arguments travel through the environment so no ${{ }} value is ever
+          # interpolated straight into a shell command line.
+          ARGS: ${{ steps.args.outputs.args }}
         run: |
           set +e
-          python -m ps5_monitor.main ${{ steps.args.outputs.args }} 2>&1 | tee "$RUNNER_TEMP/pass.log"
+          python -m ps5_monitor.main $ARGS 2>&1 | tee "$RUNNER_TEMP/pass.log"
           echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
           set -e
 
@@ -128,22 +149,43 @@ jobs:
         env:
           CODE: ${{ steps.pass.outputs.exit_code }}
         run: |
+          # The pass log contains untrusted store response previews, and this summary is
+          # public: stripping carriage returns and backticks stops a log line from breaking
+          # out of the fenced block below.
+          LOG="$RUNNER_TEMP/pass.log"
           {
             echo "## Monitoring pass"
             echo
             echo "- Exit code: \`${CODE:-not produced}\`"
-            echo "- 0 ok, 1 partial (some sources failed), 2 failed, 3 configuration error"
+            echo "- 0 ok, 1 partial (some sources failed), 2 failed (including a crash), 3 configuration error"
             echo
             echo '```'
-            tail -n 40 "$RUNNER_TEMP/pass.log" 2>/dev/null || echo "(no output captured)"
+            if [ -f "$LOG" ]; then
+              tail -n 40 "$LOG" | tr -d '\r`'
+            else
+              echo "(no output captured)"
+            fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Detect crash
+        if: always()
+        id: crash
+        run: |
+          # Defense in depth. The CLI maps an unexpected crash to exit 2, but a code that
+          # dies before that handler still leaves a traceback in the log, and exit 1 is
+          # tolerated below. Do not trust the number on its own.
+          if [ -f "$RUNNER_TEMP/pass.log" ] && grep -q '^Traceback (most recent call last)' "$RUNNER_TEMP/pass.log"; then
+            echo "crashed=yes" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Fail on hard errors only
         # A partial pass (exit 1) is expected while a store changes its markup, so it is
         # surfaced in the summary without turning the schedule red. Anything >= 2 is a
-        # real breakage and must be visible.
-        if: ${{ steps.pass.outputs.exit_code != '0' && steps.pass.outputs.exit_code != '1' }}
+        # real breakage and must be visible, and so is any traceback.
+        if: ${{ steps.pass.outputs.exit_code != '0' && (steps.pass.outputs.exit_code != '1' || steps.crash.outputs.crashed == 'yes') }}
+        env:
+          CODE: ${{ steps.pass.outputs.exit_code }}
         run: |
-          echo "monitoring pass failed with exit code ${{ steps.pass.outputs.exit_code }}"
+          echo "monitoring pass failed with exit code ${CODE:-not produced}"
           exit 1
