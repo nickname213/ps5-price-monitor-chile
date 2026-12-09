@@ -45,9 +45,6 @@ jobs:
 
     env:
       PYTHONPATH: src
-      # The runner filesystem is ephemeral, so the service account is materialized into
-      # runner.temp at job start and discarded with the runner afterwards.
-      FIREBASE_CREDENTIALS_PATH: ${{ runner.temp }}/service-account.json
       FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -76,13 +73,20 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
 
       - name: Materialize Firebase credentials
-        if: ${{ secrets.FIREBASE_CREDENTIALS_JSON_B64 != '' }}
         env:
           CREDENTIALS_B64: ${{ secrets.FIREBASE_CREDENTIALS_JSON_B64 }}
         run: |
           set -euo pipefail
-          printf '%s' "$CREDENTIALS_B64" | base64 --decode > "$RUNNER_TEMP/service-account.json"
-          echo "service account written to $RUNNER_TEMP/service-account.json"
+          if [ -z "$CREDENTIALS_B64" ]; then
+            echo "Missing secret FIREBASE_CREDENTIALS_JSON_B64 (base64 of the service account JSON)."
+            echo "See the deployment section of README.md."
+            exit 1
+          fi
+          TARGET="$RUNNER_TEMP/service-account.json"
+          printf '%s' "$CREDENTIALS_B64" | base64 --decode > "$TARGET"
+          # job-level env cannot reference the runner context, so publish the path here.
+          echo "FIREBASE_CREDENTIALS_PATH=$TARGET" >> "$GITHUB_ENV"
+          echo "service account materialized for this job only"
 
       - name: Validate configuration
         run: python -m ps5_monitor.main check-config
