@@ -118,6 +118,7 @@ Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
 | T4 | Implement `alert_service.py` + `notifications/telegram.py` + `notifications/sms.py`: alert policy, message formatting, notifier protocol, Telegram and Twilio senders; tests | delegated | Writer trigger: 2+ non-trivial files | `pytest tests/test_alert_service.py tests/test_notifications.py` |
 | T5 | Implement `main.py`: `run`, `seed`, `check-config` commands, orchestration, exit codes, dry run; end-to-end tests with fakes | delegated | Writer trigger: 2+ non-trivial files | `pytest tests/test_main.py` |
 | T6 | Docs: `README.md`, `.opencode/skills/ps5-price-monitor/SKILL.md`, refresh `.atl/skill-registry.md` | delegated | Writer trigger: 2+ non-trivial files | `pytest` full suite |
+| T7 | Scheduled deployment: GitHub Actions workflow (`monitor.yml`) plus truthful deployment docs; free-tier alternatives evaluated and rejected with evidence | inline | Writer trigger not fired: one non-trivial file (the workflow) plus a mechanical README correction | `gh workflow run monitor.yml -f dry_run=true` green on the runner |
 
 ## Delivery
 
@@ -146,6 +147,9 @@ Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
 - [x] T4 Alerts and notifications
 - [x] T5 Orchestration CLI
 - [x] T6 Docs and skill
+- [x] T7 Scheduled deployment on GitHub Actions — commits `b14c9d8`, `574853b` (branch
+  `feat/github-actions-monitor`); merge to `Main` is a user decision and is what activates
+  the schedule
 
 ## Verification Evidence
 
@@ -158,7 +162,22 @@ Composite indexes: `price_history(product_id ASC, observed_at DESC)` and
 | T5 | `pytest -o addopts="" -q` | 207 passed in 4.17s | `6deabc0` |
 | T6 | `pytest -o addopts="" -q` | 207 passed in 4.17s | `51f27b8` |
 | Live | `run --dry-run` + `run` (x2) | 3 offers persisted, 0 on 2nd run (dedup verified), 0 alerts (all above target) | `51f27b8` |
+| T7 local | `pytest -q` | 145 passed, fully offline | `b14c9d8` |
+| T7 local | `PYTHONPATH=src python -m ps5_monitor.main check-config` | catalog OK (3 products, 6 stores, 10 sources), firestore OK, telegram OK | `b14c9d8` |
+| T7 local | `PYTHONPATH=src python -m ps5_monitor.main run --dry-run` | partial, exit 1: 2 sources ok, `falabella-ps5-slim-standard` 0 of 28 survived filtering | `b14c9d8` |
+| T7 CI | `gh workflow run monitor.yml --ref feat/github-actions-monitor -f dry_run=true` (run `48333742396`) | job green in 23s; Falabella returned **HTTP 200** for all three queries from runner IPs; ps5-pro 2449990 and ps5-slim-digital 1149990 CLP read correctly; exit 1 surfaced as a warning, not a red schedule | `574853b` |
+| Host evaluation | Vercel and PythonAnywhere official docs (2026-12-09) | Vercel Hobby: daily cron only. PythonAnywhere: no scheduled tasks on free accounts created after 2026-01-15, and the free outbound allowlist excludes falabella.com, paris.cl, ripley.cl, lider.cl, pcfactory.cl | `b14c9d8` |
+
+## Open Issues Found During T7
+
+- 7 of 10 catalog sources are `enabled: false` (all MercadoLibre, Paris, PCFactory, Ripley
+  and Lider sources), so a scheduled pass watches Falabella only.
+- `falabella-ps5-slim-standard` fails every run: Falabella Chile now returns the Slim
+  *Edición Digital* and accessories for that query, and the `exclude_title_terms` list
+  correctly drops them. An empty-but-valid result is reported as a `SourceError`, which
+  makes every pass end `partial` instead of "no offer this time".
 
 ## Next Step
 
-T1 scaffold.
+Merge `feat/github-actions-monitor` into `Main` to activate the schedule, then decide the
+two open issues above.
